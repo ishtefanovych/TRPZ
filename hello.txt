@@ -1,1 +1,1 @@
-"line from master" 
+merged line
