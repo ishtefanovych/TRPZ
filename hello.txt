@@ -1,1 +1,1 @@
-"test" 
+"line from conflict_branch" 
