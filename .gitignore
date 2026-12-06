@@ -1,0 +1,23 @@
+# Maven
+target/
+
+# IntelliJ IDEA
+.idea/
+*.iml
+out/
+
+# VS Code / Eclipse
+.vscode/
+.classpath
+.project
+.settings/
+
+# Файли бази даних H2
+data/
+*.mv.db
+*.trace.db
+
+# Системні
+.DS_Store
+Thumbs.db
+*.log
