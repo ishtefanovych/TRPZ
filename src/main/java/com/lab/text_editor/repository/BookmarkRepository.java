@@ -9,4 +9,6 @@ import java.util.List;
 @Repository
 public interface BookmarkRepository extends JpaRepository<Bookmark, Long> {
     List<Bookmark> findByDocumentIdOrderByLineNumber(Long documentId);
+
+    boolean existsByDocumentIdAndLineNumber(Long documentId, int lineNumber);
 }
