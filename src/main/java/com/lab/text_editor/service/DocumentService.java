@@ -3,11 +3,12 @@ package com.lab.text_editor.service;
 import com.lab.text_editor.entity.Bookmark;
 import com.lab.text_editor.entity.Document;
 import com.lab.text_editor.entity.DocumentVersion;
-import com.lab.text_editor.exception.ConflictException;
+import com.lab.text_editor.exception.DuplicateResourceException;
 import com.lab.text_editor.repository.BookmarkRepository;
 import com.lab.text_editor.repository.DocumentRepository;
 import com.lab.text_editor.repository.DocumentVersionRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -21,28 +22,42 @@ public class DocumentService {
     private final BookmarkRepository bookmarkRepository;
     private final DocumentVersionRepository versionRepository;
 
-    @Transactional
     public Document createDocument(String name, String filePath) {
+        return createDocument(name, filePath, null, null);
+    }
+
+    @Transactional
+    public Document createDocument(String name, String filePath, String content, String encoding) {
         if (documentRepository.findByFilePath(filePath).isPresent()) {
-            throw new ConflictException("Документ зі шляхом \"" + filePath + "\" вже існує");
+            throw new DuplicateResourceException("Документ зі шляхом «" + filePath + "» уже існує");
         }
-        return documentRepository.save(new Document(name, filePath));
+        Document doc = new Document(name, filePath);
+        if (encoding != null && !encoding.isBlank()) {
+            doc.setEncoding(encoding.trim());
+        }
+        if (content != null) {
+            doc.updateContent(content);
+        }
+        Document saved = documentRepository.save(doc);
+        if (content != null && !content.isEmpty()) {
+            versionRepository.save(new DocumentVersion(saved, content, false));
+        }
+        return saved;
+    }
+
+    public Document openDocument(String filePath) {
+        return documentRepository.findByFilePath(filePath)
+                .orElseThrow(() -> new NoSuchElementException("Документ не знайдено: " + filePath));
     }
 
     @Transactional(readOnly = true)
-    public List<Document> findAll() {
-        return documentRepository.findAll();
+    public List<Document> listDocuments() {
+        return documentRepository.findAll(Sort.by(Sort.Direction.DESC, "modifiedAt"));
     }
 
     @Transactional(readOnly = true)
     public Document getDocument(Long id) {
         return getById(id);
-    }
-
-    @Transactional(readOnly = true)
-    public Document openDocument(String filePath) {
-        return documentRepository.findByFilePath(filePath)
-                .orElseThrow(() -> new NoSuchElementException("Документ не знайдено: " + filePath));
     }
 
     @Transactional
@@ -53,9 +68,13 @@ public class DocumentService {
         return documentRepository.save(doc);
     }
 
-    @Transactional
     public DocumentVersion autosave(Long id, String content) {
         return versionRepository.save(new DocumentVersion(getById(id), content, true));
+    }
+
+    @Transactional
+    public void deleteDocument(Long id) {
+        documentRepository.delete(getById(id));
     }
 
     @Transactional
@@ -66,33 +85,30 @@ public class DocumentService {
         return count;
     }
 
-    @Transactional
-    public void deleteDocument(Long id) {
-        documentRepository.delete(getById(id));
-    }
-
-    // ---- закладки ----
-
-    @Transactional
-    public Bookmark addBookmark(Long id, int lineNumber, String label) {
-        Document doc = getById(id);
-        if (bookmarkRepository.existsByDocumentIdAndLineNumber(id, lineNumber)) {
-            throw new ConflictException("Закладка в рядку " + lineNumber + " вже існує");
-        }
-        return bookmarkRepository.save(new Bookmark(doc, lineNumber, label));
-    }
-
     @Transactional(readOnly = true)
-    public List<Bookmark> getBookmarks(Long documentId) {
+    public List<Bookmark> listBookmarks(Long documentId) {
         getById(documentId);
         return bookmarkRepository.findByDocumentIdOrderByLineNumber(documentId);
     }
 
     @Transactional
+    public Bookmark addBookmark(Long id, int lineNumber, String label) {
+        if (lineNumber < 1) {
+            throw new IllegalArgumentException("Номер рядка має бути не менше 1");
+        }
+        Document doc = getById(id);
+        if (bookmarkRepository.existsByDocumentIdAndLineNumber(id, lineNumber)) {
+            throw new DuplicateResourceException("Закладка в рядку " + lineNumber + " уже існує");
+        }
+        return bookmarkRepository.save(new Bookmark(doc, lineNumber, label));
+    }
+
+    @Transactional
     public void deleteBookmark(Long bookmarkId) {
-        Bookmark b = bookmarkRepository.findById(bookmarkId)
-                .orElseThrow(() -> new NoSuchElementException("Закладка з id=" + bookmarkId + " не існує"));
-        bookmarkRepository.delete(b);
+        if (!bookmarkRepository.existsById(bookmarkId)) {
+            throw new NoSuchElementException("Закладка з id=" + bookmarkId + " не існує");
+        }
+        bookmarkRepository.deleteById(bookmarkId);
     }
 
     private Document getById(Long id) {

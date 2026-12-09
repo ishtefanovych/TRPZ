@@ -2,10 +2,13 @@ package com.lab.text_editor.client;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.lab.text_editor.dto.*;
+import com.lab.text_editor.dto.BookmarkDto;
+import com.lab.text_editor.dto.CreateBookmarkRequest;
+import com.lab.text_editor.dto.CreateDocumentRequest;
+import com.lab.text_editor.dto.DocumentDto;
+import com.lab.text_editor.dto.UpdateContentRequest;
 
 import java.io.IOException;
 import java.net.URI;
@@ -13,114 +16,93 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.List;
 
+/** REST-клієнт: відправляє HTTP-запити на сервер Spring Boot і перетворює JSON у DTO. */
 public class ApiClient {
-    private final HttpClient http = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(5))
-            .build();
-    private final ObjectMapper mapper = new ObjectMapper()
-            .findAndRegisterModules()
-            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+    private final HttpClient http = HttpClient.newHttpClient();
+    private final ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
     private final String baseUrl;
 
     public ApiClient(String baseUrl) {
         this.baseUrl = baseUrl;
     }
 
+    // ---------- документи ----------
 
-    public List<DocumentDto> listDocuments() {
-        return read(exchange("GET", "/api/documents", null), new TypeReference<>() {});
+    public List<DocumentDto> listDocuments() throws IOException, InterruptedException {
+        HttpResponse<String> resp = send(request("/api/documents").GET().build());
+        return mapper.readValue(resp.body(), new TypeReference<List<DocumentDto>>() { });
     }
 
-    public DocumentDto createDocument(String name, String filePath) {
-        return read(exchange("POST", "/api/documents", new DocumentCreateRequest(name, filePath)),
-                new TypeReference<>() {});
+    public DocumentDto getDocument(long id) throws IOException, InterruptedException {
+        HttpResponse<String> resp = send(request("/api/documents/" + id).GET().build());
+        return mapper.readValue(resp.body(), DocumentDto.class);
     }
 
-    public DocumentDto getDocument(long id) {
-        return read(exchange("GET", "/api/documents/" + id, null), new TypeReference<>() {});
+    public DocumentDto createDocument(CreateDocumentRequest body) throws IOException, InterruptedException {
+        HttpResponse<String> resp = send(request("/api/documents")
+                .header("Content-Type", "application/json")
+                .POST(json(body)).build());
+        return mapper.readValue(resp.body(), DocumentDto.class);
     }
 
-    public DocumentDto saveContent(long id, String content) {
-        return read(exchange("PUT", "/api/documents/" + id + "/content", new DocumentContentRequest(content)),
-                new TypeReference<>() {});
+    public DocumentDto updateContent(long id, String content) throws IOException, InterruptedException {
+        HttpResponse<String> resp = send(request("/api/documents/" + id + "/content")
+                .header("Content-Type", "application/json")
+                .PUT(json(new UpdateContentRequest(content))).build());
+        return mapper.readValue(resp.body(), DocumentDto.class);
     }
 
-    public ReplaceResponse replaceAll(long id, String find, String replacement) {
-        return read(exchange("POST", "/api/documents/" + id + "/replace", new ReplaceRequest(find, replacement)),
-                new TypeReference<>() {});
+    public void deleteDocument(long id) throws IOException, InterruptedException {
+        send(request("/api/documents/" + id).DELETE().build());
     }
 
-    public void deleteDocument(long id) {
-        exchange("DELETE", "/api/documents/" + id, null);
+    // ---------- закладки ----------
+
+    public List<BookmarkDto> listBookmarks(long documentId) throws IOException, InterruptedException {
+        HttpResponse<String> resp = send(request("/api/bookmarks?documentId=" + documentId).GET().build());
+        return mapper.readValue(resp.body(), new TypeReference<List<BookmarkDto>>() { });
     }
 
-
-    public List<BookmarkDto> listBookmarks(long documentId) {
-        return read(exchange("GET", "/api/documents/" + documentId + "/bookmarks", null),
-                new TypeReference<>() {});
+    public BookmarkDto addBookmark(CreateBookmarkRequest body) throws IOException, InterruptedException {
+        HttpResponse<String> resp = send(request("/api/bookmarks")
+                .header("Content-Type", "application/json")
+                .POST(json(body)).build());
+        return mapper.readValue(resp.body(), BookmarkDto.class);
     }
 
-    public BookmarkDto addBookmark(long documentId, int lineNumber, String label) {
-        return read(exchange("POST", "/api/documents/" + documentId + "/bookmarks",
-                new BookmarkCreateRequest(lineNumber, label)), new TypeReference<>() {});
+    public void deleteBookmark(long id) throws IOException, InterruptedException {
+        send(request("/api/bookmarks/" + id).DELETE().build());
     }
 
-    public void deleteBookmark(long id) {
-        exchange("DELETE", "/api/bookmarks/" + id, null);
+    // ---------- допоміжні методи ----------
+
+    private HttpRequest.Builder request(String path) {
+        return HttpRequest.newBuilder(URI.create(baseUrl + path)).header("Accept", "application/json");
     }
 
+    private HttpRequest.BodyPublisher json(Object body) throws JsonProcessingException {
+        return HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body), StandardCharsets.UTF_8);
+    }
 
-    private HttpResponse<String> exchange(String method, String path, Object body) {
-        HttpRequest.BodyPublisher publisher;
-        try {
-            publisher = body == null
-                    ? HttpRequest.BodyPublishers.noBody()
-                    : HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body), StandardCharsets.UTF_8);
-        } catch (JsonProcessingException e) {
-            throw new ApiException("Не вдалося сформувати запит: " + e.getOriginalMessage());
+    private HttpResponse<String> send(HttpRequest request) throws IOException, InterruptedException {
+        HttpResponse<String> resp = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        if (resp.statusCode() >= 400) {
+            throw new ApiException(resp.statusCode(), errorMessage(resp));
         }
-
-        HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + path))
-                .timeout(Duration.ofSeconds(15))
-                .header("Accept", "application/json")
-                .header("Content-Type", "application/json; charset=UTF-8")
-                .method(method, publisher)
-                .build();
-        try {
-            HttpResponse<String> response = http.send(request,
-                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            if (response.statusCode() >= 400) {
-                throw new ApiException(errorMessage(response));
-            }
-            return response;
-        } catch (IOException e) {
-            throw new ApiException("Сервер недоступний (" + baseUrl + "). Запущено TextEditorApplication?");
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new ApiException("Запит перервано");
-        }
+        return resp;
     }
 
-    private <T> T read(HttpResponse<String> response, TypeReference<T> type) {
+    private String errorMessage(HttpResponse<String> resp) {
         try {
-            return mapper.readValue(response.body(), type);
-        } catch (JsonProcessingException e) {
-            throw new ApiException("Некоректна відповідь сервера");
-        }
-    }
-
-    private String errorMessage(HttpResponse<String> response) {
-        try {
-            JsonNode node = mapper.readTree(response.body());
-            if (node != null && node.hasNonNull("message") && !node.get("message").asText().isBlank()) {
+            JsonNode node = mapper.readTree(resp.body());
+            if (node.hasNonNull("message")) {
                 return node.get("message").asText();
             }
-        } catch (IOException ignored) {
-            // тіло не є JSON — повертаємо загальне повідомлення
+        } catch (Exception ignored) {
+            // тіло відповіді не є JSON - використовуємо типове повідомлення
         }
-        return "Помилка сервера (HTTP " + response.statusCode() + ")";
+        return "Помилка сервера (HTTP " + resp.statusCode() + ")";
     }
 }

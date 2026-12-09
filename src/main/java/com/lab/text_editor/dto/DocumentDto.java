@@ -1,10 +1,8 @@
 package com.lab.text_editor.dto;
 
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-
 import java.time.LocalDateTime;
 
-@JsonIgnoreProperties(ignoreUnknown = true)
+/** Документ у відповідях API. У списку документів поле content не заповнюється (null). */
 public record DocumentDto(
         Long id,
         String name,
@@ -12,11 +10,5 @@ public record DocumentDto(
         String content,
         String encoding,
         String language,
-        LocalDateTime createdAt,
         LocalDateTime modifiedAt) {
-
-    @Override
-    public String toString() {
-        return name;
-    }
 }

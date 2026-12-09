@@ -1,7 +1,5 @@
 package com.lab.text_editor.dto;
 
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-
-@JsonIgnoreProperties(ignoreUnknown = true)
+/** Закладка у відповідях API. */
 public record BookmarkDto(Long id, Long documentId, int lineNumber, String label) {
 }
