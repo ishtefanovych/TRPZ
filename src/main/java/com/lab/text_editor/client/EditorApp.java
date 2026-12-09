@@ -1,5 +1,12 @@
 package com.lab.text_editor.client;
 
+import com.lab.text_editor.command.ChangeCaseCommand;
+import com.lab.text_editor.command.Command;
+import com.lab.text_editor.command.CommandHistory;
+import com.lab.text_editor.command.DuplicateLineCommand;
+import com.lab.text_editor.command.InsertTextCommand;
+import com.lab.text_editor.command.ReplaceAllCommand;
+import com.lab.text_editor.command.TextBuffer;
 import com.lab.text_editor.dto.BookmarkDto;
 import com.lab.text_editor.dto.CreateBookmarkRequest;
 import com.lab.text_editor.dto.CreateDocumentRequest;
@@ -20,7 +27,13 @@ import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.ComboBox;
+import javafx.scene.control.ContextMenu;
 import javafx.scene.control.Label;
+import javafx.scene.control.ListView;
+import javafx.scene.control.Menu;
+import javafx.scene.control.MenuBar;
+import javafx.scene.control.MenuItem;
+import javafx.scene.control.SeparatorMenuItem;
 import javafx.scene.control.SplitPane;
 import javafx.scene.control.Tab;
 import javafx.scene.control.TabPane;
@@ -28,6 +41,11 @@ import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
+import javafx.scene.control.ToolBar;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyCodeCombination;
+import javafx.scene.input.KeyCombination;
+import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
@@ -41,10 +59,13 @@ import java.io.File;
 import java.io.IOException;
 import java.net.ConnectException;
 import java.nio.file.Files;
+import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Клієнт текстового редактора (JavaFX) з двома формами:
@@ -72,6 +93,20 @@ public class EditorApp extends Application {
     private final ComboBox<SearchStrategy> searchModeBox = new ComboBox<>();
     private final TextSearcher searcher = new TextSearcher(SearchStrategies.all().get(0));
 
+    // команди редагування (шаблон Command, ЛР5)
+    private final TextField replaceField = new TextField();
+    private final TextBuffer buffer = new TextAreaBuffer(contentArea);
+    private final CommandHistory history = new CommandHistory();
+    private final List<EditorAction> actions = new ArrayList<>();
+    private final List<MenuItem> undoItems = new ArrayList<>();
+    private final List<MenuItem> redoItems = new ArrayList<>();
+    private final List<Button> undoRedoButtons = new ArrayList<>();
+    private EditorAction upperAction;
+    private EditorAction lowerAction;
+    private EditorAction duplicateAction;
+    private EditorAction dateAction;
+    private EditorAction replaceAllAction;
+
     // форма 2: закладки
     private final ComboBox<DocumentDto> documentBox = new ComboBox<>(documents);
     private final TextField lineField = new TextField();
@@ -86,11 +121,13 @@ public class EditorApp extends Application {
 
     @Override
     public void start(Stage stage) {
+        createActions();
         TabPane tabs = new TabPane(documentsTab(), bookmarksTab());
         tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         status.setPadding(new Insets(4, 8, 4, 8));
 
         BorderPane root = new BorderPane(tabs);
+        root.setTop(menuBar());
         root.setBottom(status);
 
         stage.setTitle("Текстовий редактор");
@@ -98,6 +135,171 @@ public class EditorApp extends Application {
         stage.show();
 
         refreshDocuments(null);
+        refreshCommands();
+    }
+
+    // =====================================================================
+    // Команди редагування (шаблон «Command», ЛР5)
+    // =====================================================================
+
+    /** Створює дії; кожна дія вміє створювати нову команду потрібного типу. */
+    private void createActions() {
+        upperAction = action("Верхній регістр", "Ctrl+Shift+U", () -> new ChangeCaseCommand(buffer, true));
+        lowerAction = action("Нижній регістр", "Ctrl+Shift+L", () -> new ChangeCaseCommand(buffer, false));
+        duplicateAction = action("Дублювати рядок", "Ctrl+D", () -> new DuplicateLineCommand(buffer));
+        dateAction = action("Вставити дату й час", "F5", () -> new InsertTextCommand(buffer,
+                "Вставити дату й час", LocalDateTime.now().format(DATE_FORMAT)));
+        replaceAllAction = action("Замінити всі", null, () -> new ReplaceAllCommand(buffer, searcher,
+                searchField.getText(), replaceField.getText()));
+
+        // ручне редагування тексту робить збережену історію команд недійсною
+        contentArea.textProperty().addListener((obs, oldValue, newValue) -> {
+            if (!history.isRunning()) {
+                history.clear();
+            }
+            refreshCommands();
+        });
+        contentArea.selectionProperty().addListener((obs, oldValue, newValue) -> refreshCommands());
+        searchField.textProperty().addListener((obs, oldValue, newValue) -> refreshCommands());
+        history.addListener(this::refreshCommands);
+
+        // Ctrl+Z / Ctrl+Y у полі тексту: спочатку скасовуємо команди, інакше працює звичайне скасування поля
+        contentArea.addEventFilter(KeyEvent.KEY_PRESSED, e -> {
+            if (UNDO_KEY.match(e) && history.canUndo()) {
+                undo();
+                e.consume();
+            } else if (REDO_KEY.match(e) && history.canRedo()) {
+                redo();
+                e.consume();
+            }
+        });
+    }
+
+    private static final KeyCombination UNDO_KEY = new KeyCodeCombination(KeyCode.Z, KeyCombination.SHORTCUT_DOWN);
+    private static final KeyCombination REDO_KEY = new KeyCodeCombination(KeyCode.Y, KeyCombination.SHORTCUT_DOWN);
+
+    private EditorAction action(String title, String keys, Supplier<Command> factory) {
+        EditorAction action = new EditorAction(title, keys == null ? null : KeyCombination.valueOf(keys),
+                factory, history, this::commandDone, this::showWarning);
+        actions.add(action);
+        return action;
+    }
+
+    private void commandDone(Command command, boolean changed) {
+        if (!changed) {
+            status.setText(command instanceof ReplaceAllCommand ? "Нічого не знайдено для заміни"
+                    : "Команда «" + command.getName() + "» нічого не змінила");
+        } else if (command instanceof ReplaceAllCommand replace) {
+            status.setText("Замінено входжень: " + replace.getReplacedCount());
+        } else {
+            status.setText("Виконано: " + command.getName());
+        }
+    }
+
+    private MenuBar menuBar() {
+        Menu edit = new Menu("Правка");
+        edit.getItems().addAll(undoItem(true), redoItem(true), new SeparatorMenuItem(),
+                upperAction.menuItem(), lowerAction.menuItem(), duplicateAction.menuItem(),
+                dateAction.menuItem(), new SeparatorMenuItem(), replaceAllAction.menuItem(),
+                new SeparatorMenuItem(), logItem());
+        return new MenuBar(edit);
+    }
+
+    /** Контекстне меню поля тексту: ті самі команди, що й у головному меню та на панелі. */
+    private ContextMenu contentContextMenu() {
+        MenuItem cut = new MenuItem("Вирізати");
+        cut.setOnAction(e -> contentArea.cut());
+        MenuItem copy = new MenuItem("Копіювати");
+        copy.setOnAction(e -> contentArea.copy());
+        MenuItem paste = new MenuItem("Вставити");
+        paste.setOnAction(e -> contentArea.paste());
+        MenuItem selectAll = new MenuItem("Виділити все");
+        selectAll.setOnAction(e -> contentArea.selectAll());
+        return new ContextMenu(undoItem(false), redoItem(false), new SeparatorMenuItem(),
+                cut, copy, paste, selectAll, new SeparatorMenuItem(),
+                upperAction.contextMenuItem(), lowerAction.contextMenuItem(),
+                duplicateAction.contextMenuItem(), dateAction.contextMenuItem());
+    }
+
+    private ToolBar commandToolBar() {
+        Button undo = new Button("↶ Скасувати");
+        undo.setOnAction(e -> undo());
+        Button redo = new Button("↷ Повторити");
+        redo.setOnAction(e -> redo());
+        undoRedoButtons.add(undo);
+        undoRedoButtons.add(redo);
+        return new ToolBar(undo, redo, new javafx.scene.control.Separator(),
+                upperAction.button("АБВ"), lowerAction.button("абв"),
+                duplicateAction.button("Дублювати рядок"), dateAction.button("Дата/час"));
+    }
+
+    private MenuItem undoItem(boolean withShortcut) {
+        MenuItem item = new MenuItem("Скасувати");
+        if (withShortcut) {
+            item.setAccelerator(UNDO_KEY);
+        }
+        item.setOnAction(e -> undo());
+        undoItems.add(item);
+        return item;
+    }
+
+    private MenuItem redoItem(boolean withShortcut) {
+        MenuItem item = new MenuItem("Повторити");
+        if (withShortcut) {
+            item.setAccelerator(REDO_KEY);
+        }
+        item.setOnAction(e -> redo());
+        redoItems.add(item);
+        return item;
+    }
+
+    private MenuItem logItem() {
+        MenuItem item = new MenuItem("Журнал команд...");
+        item.setOnAction(e -> {
+            ListView<String> list = new ListView<>(FXCollections.observableArrayList(history.getLog()));
+            list.setPrefSize(420, 300);
+            Alert alert = new Alert(Alert.AlertType.INFORMATION, "", ButtonType.OK);
+            alert.setTitle("Журнал команд");
+            alert.setHeaderText(history.getLog().isEmpty() ? "Команди ще не виконувались" : null);
+            alert.getDialogPane().setContent(list);
+            alert.showAndWait();
+        });
+        return item;
+    }
+
+    private void undo() {
+        String name = history.nextUndoName().orElse(null);
+        if (history.undo()) {
+            contentArea.requestFocus();
+            status.setText("Скасовано: " + name);
+        }
+    }
+
+    private void redo() {
+        String name = history.nextRedoName().orElse(null);
+        if (history.redo()) {
+            contentArea.requestFocus();
+            status.setText("Повторено: " + name);
+        }
+    }
+
+    /** Оновлює доступність кнопок і пунктів меню (enable/disable за станом команд). */
+    private void refreshCommands() {
+        actions.forEach(EditorAction::refresh);
+        String undoText = history.nextUndoName().map(n -> "Скасувати: " + n).orElse("Скасувати");
+        String redoText = history.nextRedoName().map(n -> "Повторити: " + n).orElse("Повторити");
+        undoItems.forEach(i -> {
+            i.setText(undoText);
+            i.setDisable(!history.canUndo());
+        });
+        redoItems.forEach(i -> {
+            i.setText(redoText);
+            i.setDisable(!history.canRedo());
+        });
+        if (undoRedoButtons.size() == 2) {
+            undoRedoButtons.get(0).setDisable(!history.canUndo());
+            undoRedoButtons.get(1).setDisable(!history.canRedo());
+        }
     }
 
     // =====================================================================
@@ -132,6 +334,7 @@ public class EditorApp extends Application {
 
         encodingField.setEditable(false);
         contentArea.setPromptText("Вміст документа...");
+        contentArea.setContextMenu(contentContextMenu());
         VBox.setVgrow(contentArea, Priority.ALWAYS);
 
         GridPane form = new GridPane();
@@ -160,7 +363,8 @@ public class EditorApp extends Application {
 
         VBox left = new VBox(8, documentTable, new HBox(8, refresh, delete));
         VBox.setVgrow(documentTable, Priority.ALWAYS);
-        VBox right = new VBox(8, form, new HBox(8, openFile, create, save, clear), searchBar(), contentArea);
+        VBox right = new VBox(8, form, new HBox(8, openFile, create, save, clear), searchBar(), replaceBar(),
+                commandToolBar(), contentArea);
 
         SplitPane split = new SplitPane(left, right);
         split.setDividerPositions(0.45);
@@ -201,6 +405,14 @@ public class EditorApp extends Application {
         Button all = new Button("Знайти всі");
         all.setOnAction(e -> findAll());
         return new HBox(8, searchField, searchModeBox, next, all);
+    }
+
+    /** Панель заміни: «Замінити всі» виконується як команда і може бути скасована. */
+    private HBox replaceBar() {
+        replaceField.setPromptText("Замінити на...");
+        HBox.setHgrow(replaceField, Priority.ALWAYS);
+        replaceField.setOnAction(e -> replaceAllAction.run());
+        return new HBox(8, replaceField, replaceAllAction.button("Замінити всі"));
     }
 
     private void findNext() {

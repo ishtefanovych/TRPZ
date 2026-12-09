@@ -6,7 +6,10 @@ import java.nio.charset.Charset;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 
-
+/**
+ * Визначення кодування текстового файлу: BOM (UTF-8, UTF-16), суворе декодування UTF-8,
+ * інакше - windows-1251. Файл з нульовими байтами вважається нетекстовим.
+ */
 public final class EncodingDetector {
     private static final Charset WINDOWS_1251 = Charset.forName("windows-1251");
 
